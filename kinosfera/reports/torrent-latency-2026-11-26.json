@@ -1,0 +1,162 @@
+{
+  "date": "2026-11-26",
+  "environment": {
+    "protocol": "BitTorrent v1, libtorrent 2.1.1.0",
+    "browser": "Microsoft Edge headless",
+    "seeders": 1,
+    "transport": "localhost, seed address supplied directly, no trackers or DHT",
+    "seed_upload_limit_bytes_per_second": 2097152,
+    "video": {
+      "codec": "H.264",
+      "container": "MP4 faststart",
+      "width": 640,
+      "height": 360,
+      "duration_s": 100,
+      "frame_rate": 24,
+      "bitrate_bits_per_second": 7999344,
+      "size_bytes": 99991801
+    },
+    "catalog_source_piece_sizes_kib": [
+      8192,
+      4096,
+      16384,
+      16384,
+      4096
+    ]
+  },
+  "browser_method": "The app plays the original movie. Timed with requestVideoFrameCallback from a start click or seek request to a presented frame at the target. The cold run opens /watch/1 with an empty torrent cache and media-info DB, which starts page prewarming before the click. Warm run uses a fresh browser context and the same running server, connected torrent, analysed media and cached target. Seek target 80 s; target piece initially absent for each cold run, present for each warm run. Approximate piece index inferred from CBR byte offset.",
+  "browser_runs": [
+    {
+      "piece_kib": 256,
+      "readahead_s": 120,
+      "cold_start_s": 1.68,
+      "cold_seek_s": 7.137,
+      "warm_start_s": 0.121,
+      "warm_seek_s": 0.06
+    },
+    {
+      "piece_kib": 4096,
+      "readahead_s": 120,
+      "cold_start_s": 6.092,
+      "cold_seek_s": 7.309,
+      "warm_start_s": 0.103,
+      "warm_seek_s": 0.045
+    },
+    {
+      "piece_kib": 16384,
+      "readahead_s": 120,
+      "cold_start_s": 12.015,
+      "cold_seek_s": 22.722,
+      "warm_start_s": 0.159,
+      "warm_seek_s": 0.072
+    },
+    {
+      "piece_kib": 8192,
+      "readahead_s": 120,
+      "cold_start_s": 9.009,
+      "cold_seek_s": 11.73,
+      "warm_start_s": 0.17,
+      "warm_seek_s": 0.077
+    },
+    {
+      "piece_kib": 8192,
+      "readahead_s": 20,
+      "cold_start_s": 8.986,
+      "cold_seek_s": 8.29,
+      "warm_start_s": 0.11,
+      "warm_seek_s": 0.051
+    },
+    {
+      "piece_kib": 8192,
+      "readahead_s": 120,
+      "cold_start_s": 6.578,
+      "cold_seek_s": 11.787,
+      "warm_start_s": 0.098,
+      "warm_seek_s": 0.073
+    },
+    {
+      "piece_kib": 8192,
+      "readahead_s": 20,
+      "cold_start_s": 8.605,
+      "cold_seek_s": 8.397,
+      "warm_start_s": 0.111,
+      "warm_seek_s": 0.062
+    }
+  ],
+  "engine_stress_method": "Read 48 successive 1 MiB blocks of the same file, compare every successful read to seed bytes, report position and sleep 150 ms per block. Piece size 256 KiB; readahead 3 s (2-4 MiB), keep-behind 1 s. Control uses a 512 MiB trim threshold and cannot reach it. Stress uses 8 MiB and forced trim at 16 MiB. Median and maximum read waits exclude the first block. These are engine read waits, not viewer stalls.",
+  "stress_runs": [
+    {
+      "mode": "trim",
+      "outcome": "stopped on StreamError: Не удалось прочитать загруженную часть видео.",
+      "trim_timing_at_error": "not recorded"
+    },
+    {
+      "mode": "control",
+      "trims": 0,
+      "total_s": 31.83,
+      "first_s": 6.608,
+      "max_read_s": 0.878,
+      "median_read_s": 0.359
+    },
+    {
+      "mode": "trim",
+      "trims": 2,
+      "total_s": 33.85,
+      "first_s": 7.076,
+      "max_read_s": 2.245,
+      "median_read_s": 0.357
+    },
+    {
+      "mode": "trim",
+      "trims": 2,
+      "total_s": 33.45,
+      "first_s": 6.729,
+      "max_read_s": 1.876,
+      "median_read_s": 0.356
+    },
+    {
+      "mode": "control",
+      "trims": 0,
+      "total_s": 31.73,
+      "first_s": 7.066,
+      "max_read_s": 0.874,
+      "median_read_s": 0.356
+    },
+    {
+      "mode": "trim",
+      "trims": 2,
+      "total_s": 34.22,
+      "first_s": 7.093,
+      "max_read_s": 2.253,
+      "median_read_s": 0.356
+    },
+    {
+      "mode": "control",
+      "trims": 0,
+      "total_s": 31.49,
+      "first_s": 7.06,
+      "max_read_s": 0.866,
+      "median_read_s": 0.348
+    }
+  ],
+  "torrent_engine_unittests": {
+    "passed": 23,
+    "failed": 0
+  },
+  "after_adaptive_readahead": {
+    "method": "Same 100 s MP4, Edge, localhost seeder capped at 2 MiB/s, 8 MiB pieces. First frame after start click and first presented frame at 80 s after seek. Two fresh application runs, each immediately followed by playback in a new browser context with a warm server cache.",
+    "normal_readahead_s": 120,
+    "seek_readahead_s": 20,
+    "runs": [
+      {"cold_start_s": 8.214, "cold_seek_s": 7.326, "warm_start_s": 0.112, "warm_seek_s": 0.039},
+      {"cold_start_s": 9.345, "cold_seek_s": 7.466, "warm_start_s": 0.142, "warm_seek_s": 0.034}
+    ],
+    "disk_smoke_test": {
+      "input_mib": 96,
+      "peak_allocated_mib": 96,
+      "allocated_mib_after_leaving": 20,
+      "handle_preserved_during_playback": true,
+      "redownload_verified": true
+    }
+  }
+}

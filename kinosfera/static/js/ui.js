@@ -550,6 +550,26 @@
         if (event.target instanceof HTMLInputElement && event.target.hasAttribute('data-autosubmit')) event.target.form?.requestSubmit();
     });
 
+    const decades = document.querySelector('.catalog-decades');
+    if (decades) {
+        decades.hidden = false;
+        decades.addEventListener('click', event => {
+            const button = event.target.closest('[data-period]');
+            if (!button) return;
+            const year = document.getElementById('catalog-year');
+            year.value = button.dataset.period;
+            year.removeAttribute('aria-invalid');
+            document.getElementById('year-error')?.remove();
+            decades.open = false;
+            year.focus();
+        });
+    }
+    const genres = document.querySelector('.catalog-genres');
+    genres?.addEventListener('change', () => {
+        const names = Array.from(genres.querySelectorAll('input:checked'), input => input.value);
+        genres.querySelector('[data-genre-summary]').textContent = names.join(', ') || 'Все жанры';
+    });
+
     // Hero slider videos: only the visible slide plays; nothing moves for reduced-motion users.
     const calm = matchMedia('(prefers-reduced-motion: reduce)');
     let heroVisible = true;

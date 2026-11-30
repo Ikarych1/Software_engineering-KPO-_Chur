@@ -1,6 +1,7 @@
 """КиноСфера — локальный онлайн-кинотеатр с потоковым BitTorrent-просмотром и комнатами."""
 from pathlib import Path
 import os
+import re
 import threading
 import time
 
@@ -20,7 +21,7 @@ import services
 import recommendation_web
 import storage
 from torrent_meta import info_hash
-from ui_data import ART, EXTRA_FILMS
+from ui_data import ART, COUNTRY_NAMES, EXTRA_FILMS
 
 app = Flask(__name__)
 app.config.setdefault('LIBTORRENT_MODULE', None)
@@ -208,14 +209,34 @@ def media_summary(row):
 # ----------------------------------------------------------------- pages
 @app.route('/')
 def index():
-    genre_filters = request.args.getlist('genre')
+    genre_filters = {g.strip().casefold() for g in request.args.getlist('genre') if g.strip()}
     query = request.args.get('q', '').lower().strip()[:100]
     kind = request.args.get('kind') if request.args.get('kind') in ('movie', 'series') else None
     films = available_catalog()
+    year = request.args.get('year', '').strip()
+    decades = sorted({m.year // 10 * 10 for m in films if m.year and m.year > 0}, reverse=True)
+    year_error = None
+    country = request.args.get('country', '').strip()
+    country = COUNTRY_NAMES.get(country, country)
+    countries_by_id = {
+        m.id: [COUNTRY_NAMES.get(name, name) for part in (m.country or '').split(',') if (name := part.strip()) and name != '—']
+        for m in films
+    }
+    countries = sorted({c for values in countries_by_id.values() for c in values})
+    if year:
+        bounds = re.fullmatch(r'([0-9]{4})(?:\s*[-–—]\s*([0-9]{4}))?', year)
+        if bounds and int(bounds[1]) <= int(bounds[2] or bounds[1]):
+            first, last = int(bounds[1]), int(bounds[2] or bounds[1])
+            films = [m for m in films if m.year and first <= m.year <= last]
+        else:
+            year_error = 'Введите год или период от раннего года к позднему, например 1995–2005.'
+            films = []
+    if country:
+        films = [m for m in films if country in countries_by_id[m.id]]
     if kind:
         films = [m for m in films if m.kind == kind]
     if genre_filters:
-        films = [m for m in films if all(gen in m.genres for gen in genre_filters)]
+        films = [m for m in films if genre_filters.issubset(g.strip().casefold() for g in m.genres)]
     if query:
         films = [m for m in films if query in m.title.lower() or query in m.description.lower()
                  or query in rows_by_id()[m.id]['art'].get('original', '').lower()
@@ -231,7 +252,7 @@ def index():
         films.sort(key=lambda m: (not rows_by_id()[m.id]['torrent'], -m.rating))
     else:
         films.sort(key=lambda m: (-(stats.get(m.id, {}).get('views', 0)), -m.rating))
-    filtered = bool(genre_filters or query or kind or request.args.get('view') == 'catalog' or sort != 'popular')
+    filtered = bool(year or country or genre_filters or query or kind or request.args.get('view') == 'catalog' or sort != 'popular')
     rows = catalog_rows()
     rails = []
     state = store().state(g.user.id) if g.user else {}
@@ -259,21 +280,34 @@ def index():
     if len(rated) >= 3:
         rails.append(dict(id='community', title='Высоко оценили зрители', subtitle='Средняя оценка пользователей КиноСферы', films=rated[:12]))
     by_genre = {}
+    genre_names = {}
     for film in available_catalog():
-        for genre in film.genres:
-            by_genre.setdefault(genre, []).append(film)
-    for genre, items in sorted(by_genre.items(), key=lambda kv: -len(kv[1]))[:2]:
+        for name in dict.fromkeys(g.strip() for g in film.genres if g.strip()):
+            key = name.casefold()
+            genre_names.setdefault(key, name[:1].upper() + name[1:])
+            group = by_genre.setdefault(key, [])
+            if not group or group[-1].id != film.id:
+                group.append(film)
+    for key, items in sorted(by_genre.items(), key=lambda kv: -len(kv[1]))[:2]:
         if len(items) >= 4:
-            rails.append(dict(id=f'genre-{len(rails)}', title=genre, subtitle='Подборка по жанру', films=items[:12]))
+            rails.append(dict(id=f'genre-{len(rails)}', title=genre_names[key], subtitle='Подборка по жанру', films=items[:12]))
     featured = sorted(rows, key=lambda r: (not r['torrent'], not r['art'].get('hero_video'),
                                            not (r['art'].get('backdrop') or r['art'].get('backdrop_upload')), -r['film'].rating))
     featured = [row['film'] for row in featured if row['art'].get('backdrop') or row['art'].get('backdrop_upload') or row['art'].get('hero_video')][:4] or [r['film'] for r in rows[:1]]
-    all_genres = sorted({gen for m in available_catalog() for gen in m.genres})
+    genre_groups = [(None, sorted(genre_names.values()))]
+    if len(genre_names) > 12:
+        common = sorted(by_genre, key=lambda key: (-len(by_genre[key]), key))[:6]
+        genre_groups = [
+            ('Часто встречаются', [genre_names[key] for key in common]),
+            ('Другие жанры', sorted(genre_names[key] for key in genre_names.keys() - common)),
+        ]
+    active_genres = [genre_names.get(key, key) for key in sorted(genre_filters)]
     pagination = paginate(len(films), anchor='catalog')
     total_films = len(films)
     has_series = any(film.kind == 'series' for film in films)
     films = films[pagination['offset']:pagination['offset']+pagination['size']]
-    return render_template('index.html', films=films, rails=rails, genres=all_genres, active_genres=genre_filters,
+    return render_template('index.html', films=films, rails=rails, genre_groups=genre_groups, active_genres=active_genres,
+                           countries=countries, decades=decades, country=country, year=year, year_error=year_error,
                            sort=sort, filtered=filtered, featured=featured, query=query, user=g.user, kind=kind,
                            pagination=pagination, total_films=total_films, has_series=has_series)
 

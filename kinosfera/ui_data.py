@@ -23,3 +23,27 @@ ART = {
     11: dict(slug='blade-runner', original='Blade Runner 2049', kp='7.8', imdb='8.0', director='Дени Вильнёв', actors=['Райан Гослинг', 'Харрисон Форд', 'Ана де Армас']),
     12: dict(slug='shutter-island', original='Shutter Island', kp='8.5', imdb='8.2', director='Мартин Скорсезе', actors=['Леонардо ДиКаприо', 'Марк Руффало', 'Бен Кингсли']),
 }
+
+
+# Display names for the country values supplied by the catalog imports.
+COUNTRY_NAMES = {
+    'Argentina': 'Аргентина', 'Australia': 'Австралия', 'Austria': 'Австрия',
+    'Belgium': 'Бельгия', 'Brazil': 'Бразилия', 'Bulgaria': 'Болгария',
+    'Canada': 'Канада', 'Chile': 'Чили', 'China': 'Китай',
+    'Czech Republic': 'Чехия', 'Denmark': 'Дания', 'Finland': 'Финляндия',
+    'France': 'Франция', 'Germany': 'Германия', 'Ghana': 'Гана', 'Greece': 'Греция',
+    'Guadaloupe': 'Гваделупа', 'Guadeloupe': 'Гваделупа', 'Hong Kong': 'Гонконг',
+    'Hungary': 'Венгрия', 'Iceland': 'Исландия', 'India': 'Индия', 'Indonesia': 'Индонезия',
+    'Iran': 'Иран', 'Ireland': 'Ирландия', 'Israel': 'Израиль', 'Italy': 'Италия',
+    'Japan': 'Япония', 'Kenya': 'Кения', 'Latvia': 'Латвия', 'Lebanon': 'Ливан',
+    'Luxembourg': 'Люксембург', 'Malaysia': 'Малайзия', 'Mexico': 'Мексика',
+    'Morocco': 'Марокко', 'Mozambique': 'Мозамбик', 'Netherlands': 'Нидерланды',
+    'Netherlands Antilles': 'Нидерландские Антильские острова', 'New Zealand': 'Новая Зеландия',
+    'Northern Ireland': 'Северная Ирландия', 'Norway': 'Норвегия', 'Peru': 'Перу',
+    'Philippines': 'Филиппины', 'Poland': 'Польша', 'Romania': 'Румыния', 'Russia': 'Россия',
+    'Serbia': 'Сербия', 'Singapore': 'Сингапур', 'South Africa': 'ЮАР', 'South Korea': 'Южная Корея',
+    'Soviet Union': 'СССР', 'Spain': 'Испания', 'Sweden': 'Швеция', 'Switzerland': 'Швейцария',
+    'Taiwan': 'Тайвань', 'Thailand': 'Таиланд', 'Turkey': 'Турция', 'United Arab Emirates': 'ОАЭ',
+    'United Kingdom': 'Великобритания', 'United States': 'США', 'United States of America': 'США',
+    'Uzbekistan': 'Узбекистан',
+}

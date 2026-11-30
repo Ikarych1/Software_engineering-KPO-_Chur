@@ -414,10 +414,14 @@ class session:
                         break
                     spent += size - progress.pop((id(handle), piece), 0)
                     got += size
-                    data = self.piece_bytes(handle.ti, piece)
-                    assert hashlib.sha1(data).digest() == handle.ti.hash_for_piece(piece)
-                    self._write(handle, piece, data)
                     with self.lock:
+                        # remove_torrent may run after this tick sampled its active handles.
+                        # Once it returns the test may remove the seed and cache directories.
+                        if handle.removed or handle.paused:
+                            break
+                        data = self.piece_bytes(handle.ti, piece)
+                        assert hashlib.sha1(data).digest() == handle.ti.hash_for_piece(piece)
+                        self._write(handle, piece, data)
                         handle.have[piece] = True
                         handle.deadline.pop(piece, None)
                     FAKE.downloaded.append(piece)

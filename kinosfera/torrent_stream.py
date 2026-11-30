@@ -11,10 +11,9 @@ Design goals (speed first):
   time-critical (``set_piece_deadline``), a bitrate-sized read-ahead window follows
   with high priority. Head and tail pieces are fetched first so containers (MP4 ``moov``,
   MKV cues, AVI index) open immediately.
-* **Sliding disk window.** By default only the part around each viewer is kept: watched
-  pieces are released from disk (sparse-file holes) and marked missing in libtorrent. That
-  re-adds the torrent, so it is done rarely and in calm moments. ``background=True`` instead
-  downloads and keeps the whole file.
+* **Disk cache.** Releasing watched pieces from the sparse file requires re-adding the
+  torrent. Defer that operation during playback while the cache and disk have room.
+  Retain container headers and a verified opening buffer for repeat playback.
 * **Zero-copy-ish reads.** Verified pieces are read directly from disk and checked
   against the SHA-1 from the .torrent; ``read_piece`` is only a fallback.
 
@@ -143,7 +142,7 @@ class EngineConfig:
     background: bool = False                   # True: download and keep the whole file on disk
     keep_behind_seconds: float = 30.0          # window mode: watched part kept on disk for rewinds
     trim_step: int = 512 * MiB                 # window mode: release in chunks this big, in a calm moment...
-    trim_force: int = 1536 * MiB               # ...or regardless at this size (each release reconnects peers)
+    trim_force: int = 1536 * MiB               # reclaim this much under cache pressure even while buffering
     seek_grace: float = 10.0                   # window mode: a position nobody reads any more (or the
                                                # place a viewer jumped from) stays on disk this long
     listen_port: int = 6881
@@ -193,6 +192,7 @@ class Reader:
     touched: float = field(default_factory=time.monotonic)
     waiting: int | None = None
     cancelled: bool = False
+    seek_piece: int | None = None  # first piece of a new, uncached nonzero Range
 
 
 class Torrent:
@@ -231,6 +231,7 @@ class Torrent:
         self.created = time.monotonic()
         self.last_used = time.monotonic()
         self.dirty = True
+        self.last_read_end = float('-inf')
         self.stats_cache = (0.0, {})
 
 
@@ -496,31 +497,45 @@ class StreamEngine:
             torrent.condition.notify_all()
 
     # ------------------------------------------------------------------ priorities
-    def _window(self, torrent):
+    def _window(self, torrent, seconds=None):
         bitrate = torrent.bitrate
         critical = bitrate * self.config.critical_seconds
-        window = min(self.config.max_window, max(self.config.min_window, bitrate * self.config.readahead_seconds))
+        seconds = self.config.readahead_seconds if seconds is None else min(seconds, self.config.readahead_seconds)
+        window = min(self.config.max_window, max(self.config.min_window, bitrate * seconds))
         crit_n = max(2, math.ceil(critical / torrent.piece_length))
         return crit_n, max(crit_n + 1, math.ceil(window / torrent.piece_length))
 
     def _positions(self, torrent, now):
         result = []
+        crit_n, normal = self._window(torrent)
+        _, short = self._window(torrent, 20)
+        recovering = set()
         for reader in torrent.readers.values():
             if not reader.cancelled:
-                result.append((reader.file_id, reader.position, 1.0))
+                if reader.seek_piece is not None:
+                    end = min(reader.seek_piece + short, torrent.views[reader.file_id].last_piece + 1)
+                    if 0 not in torrent.have[reader.seek_piece:end]:
+                        reader.seek_piece = None
+                    else:
+                        recovering.add(reader.owner)
+                span = short if reader.seek_piece is not None or reader.owner == 'probe' else normal
+                result.append((reader.file_id, reader.position, span))
                 self._remember_position(torrent, reader.owner, reader.file_id, reader.position, now)
         for owner, (file_id, position, seen) in list(torrent.hints.items()):
             if now - seen > 45:
                 del torrent.hints[owner]
-            else:
-                result.append((file_id, position, 0.5))
+            elif owner not in recovering:
+                result.append((file_id, position, max(crit_n, normal // 2)))
                 self._remember_position(torrent, owner, file_id, position, now)
+        active_files = {file_id for file_id, _, _ in result}
         for owner, expiry in list(torrent.pins.items()):
             if expiry < now:
                 del torrent.pins[owner]
             else:
                 for view in torrent.views.values():
-                    result.append((view.file_id, 0, 0.5))
+                    if view.file_id in active_files:
+                        continue
+                    result.append((view.file_id, 0, min(short, max(crit_n, normal // 2))))
                     torrent.recent[f'{owner}:{view.file_id}'] = (view.file_id, 0, now)
         return result
 
@@ -547,7 +562,7 @@ class StreamEngine:
             return
         now = time.monotonic()
         torrent.dirty = False
-        crit_n, win_n = self._window(torrent)
+        crit_n, _ = self._window(torrent)
         plen = torrent.piece_length
         desired: dict[int, int] = {}
         deadlines: dict[int, int] = {}
@@ -561,18 +576,21 @@ class StreamEngine:
             if deadline is not None:
                 deadlines[piece] = min(deadlines.get(piece, deadline), deadline)
 
+        positions = self._positions(torrent, now)
+        seeking_files = {r.file_id for r in torrent.readers.values() if r.seek_piece is not None and not r.cancelled}
         for view in torrent.views.values():
+            if view.file_id in seeking_files:
+                continue  # concurrent readers below still schedule any headers they actually request
             head, tail = self._header_pieces(view, plen)
             for k, piece in enumerate(head):
                 want(piece, 7, k * 100)
             for k, piece in enumerate(tail):
                 want(piece, 7, 150 + k * 100)
-        for file_id, position, weight in self._positions(torrent, now):
+        for file_id, position, span in positions:
             view = torrent.views.get(file_id)
             if view is None:
                 continue
             start = (view.offset + position) // plen
-            span = win_n if weight >= 1 else max(crit_n, win_n // 2)
             for k in range(span):
                 piece = start + k
                 if piece > view.last_piece:
@@ -616,8 +634,10 @@ class StreamEngine:
                 raise StreamError('Видеопоток закрыт. Запустите фильм снова.')
             reader = Reader(secrets.token_hex(6), owner, file_id, start)
             # A new request from the same viewer supersedes requests stuck far away (old seeks).
-            crit_n, win_n = self._window(torrent)
+            _, win_n = self._window(torrent)
             new_piece = (view.offset + start) // torrent.piece_length
+            if start and not torrent.have[new_piece]:
+                reader.seek_piece = new_piece
             for old in self.readers_for(torrent, owner):
                 old_piece = (view.offset + old.position) // torrent.piece_length
                 if old.waiting is not None and not 0 <= old_piece - new_piece <= win_n:
@@ -653,6 +673,7 @@ class StreamEngine:
             with self._lock:
                 torrent.readers.pop(reader.id, None)
                 torrent.last_used = time.monotonic()
+                torrent.last_read_end = torrent.last_used
                 torrent.dirty = True
 
     def _piece(self, torrent, piece, reader):
@@ -673,7 +694,7 @@ class StreamEngine:
                     return cached
                 if piece in torrent.read_errors:
                     raise StreamError(torrent.read_errors.pop(piece))
-                if torrent.have[piece] or (not torrent.trim and torrent.handle.have_piece(piece)):
+                if not torrent.trim and (torrent.have[piece] or torrent.handle.have_piece(piece)):
                     torrent.have[piece] = 1
                     reader.waiting = None
                     break
@@ -1051,12 +1072,17 @@ class StreamEngine:
     def _keep(self, torrent, now):
         """Pieces worth keeping on disk: headers and a window around every recent position."""
         plen = torrent.piece_length
-        _, win_n = self._window(torrent)
+        crit_n, win_n = self._window(torrent)
         behind_n = math.ceil(torrent.bitrate * self.config.keep_behind_seconds / plen)
         keep = set()
         for view in torrent.views.values():
             for part in self._header_pieces(view, plen):
                 keep.update(part)
+            keep.update(range(view.first_piece, min(view.last_piece + 1, view.first_piece + crit_n)))
+        for file_id, position, span in self._positions(torrent, now):
+            view = torrent.views[file_id]
+            start = (view.offset + position) // plen
+            keep.update(range(start, min(view.last_piece + 1, start + span)))
         for owner, (file_id, position, seen) in list(torrent.recent.items()):
             if now - seen > self.config.seek_grace:     # nobody reads there any more
                 del torrent.recent[owner]
@@ -1070,12 +1096,10 @@ class StreamEngine:
 
     def _calm(self, torrent, now):
         """Every viewer already has the part it asked for on disk: nothing urgent is downloading."""
-        crit_n, win_n = self._window(torrent)
-        for file_id, position, weight in self._positions(torrent, now):
+        for file_id, position, span in self._positions(torrent, now):
             view = torrent.views.get(file_id)
             if view is None:
                 continue
-            span = win_n if weight >= 1 else max(crit_n, win_n // 2)     # what _reprioritize asks for
             start = (view.offset + position) // torrent.piece_length
             end = min(view.last_piece, start + span - 1)
             if torrent.have[start:end + 1].count(0):
@@ -1093,9 +1117,19 @@ class StreamEngine:
         keep = self._keep(torrent, now)
         drop = [p for p, had in enumerate(torrent.have) if had and p not in keep]
         size = len(drop) * torrent.piece_length
-        if not drop or size < self.config.trim_step:
+        if not drop:
             return
-        if size < self.config.trim_force and not self._calm(torrent, now):
+        try:
+            low_space = shutil.disk_usage(self.config.cache_dir).free <= self.config.max_window
+        except OSError:
+            low_space = False
+        if not low_space and size < self.config.trim_step:
+            return
+        active = (any(not r.cancelled for r in torrent.readers.values()) or now - torrent.last_read_end < 2
+                  or any(now - seen <= 45 for _, _, seen in torrent.hints.values()))
+        if active and not low_space and self.cache_usage()['used'] < self.config.cache_limit:
+            return
+        if not low_space and size < self.config.trim_force and not self._calm(torrent, now):
             return          # the window is still downloading: wait for a calm moment
         try:   # reconnect the same peers right after re-adding: no wait for trackers / DHT
             peers = [tuple(peer.ip) for peer in torrent.handle.get_peer_info()][:200]
