@@ -95,6 +95,39 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual(values, sorted(values, reverse=True))
                 self.assertEqual(set(ids), {1, 2, 7, 9, 10, 11})
 
+    def test_year_and_country_filters_combine(self):
+        film = self.store.films()[0]['film']
+        country = film.country.split(',')[0].strip()
+        ids, _ = self.catalog(year=film.year, country=country)
+        self.assertIn(film.id, ids)
+        for movie_id in ids:
+            item = self.store.film(movie_id)['film']
+            self.assertEqual(item.year, film.year)
+            self.assertIn(country, [c.strip() for c in item.country.split(',')])
+        self.assertEqual(self.catalog(year=film.year, country='Несуществующая страна')[0], [])
+
+    def test_year_range_includes_endpoints_and_explains_invalid_input(self):
+        for separator in ['-', ' – ', '—']:
+            ids, _ = self.catalog(year=f'2010{separator}2014', genre='фантастика')
+            self.assertIn(1, ids)
+            self.assertIn(2, ids)
+            self.assertTrue(all(2010 <= self.store.film(i)['film'].year <= 2014 for i in ids))
+        for invalid in ['2014-2010', '201', '2014-']:
+            ids, markup = self.catalog(year=invalid)
+            self.assertEqual(ids, [])
+            self.assertIn('id="year-error"', markup)
+
+    def test_imported_genre_spelling_shares_one_checkbox(self):
+        original = self.store.film(1)
+        film = asdict(original['film'])
+        try:
+            self.store.save_film(dict(film, genres=[' драма ', 'фантастика']), original['art'], movie_id=1)
+            ids, markup = self.catalog(genre=['ДРАМА', 'Фантастика'])
+            self.assertIn(1, ids)
+            self.assertEqual(markup.count('type="checkbox" value="Драма"'), 1)
+        finally:
+            self.store.save_film(film, original['art'], movie_id=1)
+
     def test_empty_result_offers_reset(self):
         ids, markup = self.catalog(genre=['Фантастика', 'Комедия'])
         self.assertEqual(ids, [])
