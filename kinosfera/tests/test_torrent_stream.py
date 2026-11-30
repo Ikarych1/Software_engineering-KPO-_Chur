@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401  (paths, emulator)
 import fakelt
@@ -271,11 +272,12 @@ class DiskWindowTests(unittest.TestCase):
         time.sleep(0.1)
         self.temp.cleanup()
 
-    def test_watched_part_is_released_while_playing_and_can_be_downloaded_again(self):
+    def test_watched_part_is_released_after_reading_and_can_be_downloaded_again(self):
         engine = self.engine()
         torrent = engine.open(self.data, 0)
         whole = b''.join(engine.read(torrent, 0, 0, len(self.payload) - 1, 'viewer'))
-        self.assertEqual(whole, self.payload)            # byte-exact although pieces were released mid-play
+        self.assertEqual(whole, self.payload)
+        self.assertEqual(len(fakelt.FAKE.added), 1)
         deadline = time.time() + 10
         while (sum(torrent.have) > 20 or torrent.trim) and time.time() < deadline:
             time.sleep(0.1)
@@ -291,7 +293,7 @@ class DiskWindowTests(unittest.TestCase):
         resume = fakelt.read_resume_data((engine.config.cache_dir / f'{torrent.key}.resume').read_bytes())
         self.assertFalse(resume.have_pieces[30])              # restart never trusts released pieces
 
-    def test_place_left_by_a_seek_is_released_after_the_grace_period(self):
+    def test_place_left_by_a_seek_is_released_after_the_viewer_leaves(self):
         fakelt.FAKE.speed = 32 * MiB
         engine = self.engine(seek_grace=1.5, trim_step=512 * 1024)
         torrent = engine.open(self.data, 0)
@@ -303,13 +305,56 @@ class DiskWindowTests(unittest.TestCase):
         old = (4 * MiB) // torrent.piece_length + 1
         time.sleep(0.8)
         self.assertTrue(torrent.have[old])                                    # jumped-from place: still here
+        time.sleep(2)
+        self.assertTrue(torrent.have[old])
+        engine.forget(torrent, 'viewer')
         deadline = time.time() + 8
         while (torrent.have[old] or torrent.trim) and time.time() < deadline:
-            engine.hint(torrent, 'viewer', 0, 10 * MiB)                       # the viewer stays at the new place
             time.sleep(0.2)
         self.assertFalse(torrent.have[old])                                   # released after the grace period
-        self.assertTrue(torrent.have[(10 * MiB) // torrent.piece_length])     # the current place stays
         self.assertTrue(all(torrent.have[:8]))                                # container header stays
+
+    def test_seek_window_is_per_reader_and_expands_when_target_is_buffered(self):
+        engine = self.engine(readahead_seconds=60)
+        torrent = engine.open(self.data, 0)
+        with engine._lock:
+            engine.set_bitrate(torrent, 160 * 1024)
+            engine.pin(torrent, 'room', 60)
+            engine.hint(torrent, 'viewer', 0, 0)
+            start = 16
+            position = start * torrent.piece_length
+            torrent.have[:] = bytes(torrent.num_pieces)
+            engine.read(torrent, 0, position, position + 20, 'viewer')
+            _, short = engine._window(torrent, 20)
+            self.assertIn(start + short - 1, torrent.applied)
+            self.assertNotIn(start + short, torrent.applied)
+            self.assertNotIn(start - 1, torrent.applied)  # stale hint and page prewarm
+            self.assertNotIn(torrent.views[0].last_piece, torrent.deadlines)
+            engine.read(torrent, 0, 0, 100, 'other')
+            self.assertIn(start - 1, torrent.applied)
+            engine.forget(torrent, 'other')
+            torrent.have[start:start + short] = bytes([1]) * short
+            engine._reprioritize(torrent)
+            self.assertIsNone(engine.readers_for(torrent, 'viewer')[0].seek_piece)
+            self.assertIn(start + short, torrent.applied)
+
+    def test_running_low_on_disk_releases_old_pieces_but_preserves_start_and_reader(self):
+        engine = self.engine(readahead_seconds=4, critical_seconds=3)
+        torrent = engine.open(self.data, 0)
+        view = torrent.views[0]
+        with engine._lock:
+            engine.set_bitrate(torrent, MiB)
+            torrent.have[:] = bytes([1]) * torrent.num_pieces
+            engine.hint(torrent, 'viewer', 0, 35 * torrent.piece_length)
+            engine.config.trim_step = 32 * MiB  # normally larger than this entire movie
+            with patch('torrent_stream.shutil.disk_usage') as usage:
+                usage.return_value.free = 0
+                engine._maybe_trim(torrent, time.monotonic())
+            dropped = set(torrent.trim['drop'])
+            self.assertTrue(dropped)
+            self.assertTrue(dropped.isdisjoint(range(12)))  # opening buffer exceeds the 8 header pieces
+            self.assertNotIn(35, dropped)
+            self.assertNotIn(view.last_piece, dropped)
 
     def test_disk_is_released_only_in_calm_moments_or_when_piled_up(self):
         fakelt.FAKE.speed = 32 * MiB
@@ -332,6 +377,9 @@ class DiskWindowTests(unittest.TestCase):
             crit_n, win_n = engine._window(torrent)
             for piece in range(30, 30 + win_n):
                 torrent.have[piece] = 1
+            engine._maybe_trim(torrent, now)
+            self.assertIsNone(torrent.trim)                   # spare disk, viewer still present
+            engine.config.cache_limit = MiB
             engine._maybe_trim(torrent, now)
             self.assertIsNotNone(torrent.trim)                # calm moment: release now
             self.assertEqual(torrent.trim['drop'], list(range(10, 18)))

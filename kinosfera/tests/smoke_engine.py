@@ -100,26 +100,34 @@ def window_check():
         torrent = engine.open(data, 0)
         engine.add_peer(torrent, ('127.0.0.1', seeder.listen_port()))
         path, peak = torrent.views[0].path, 0
+        original_handle = torrent.handle
         for position in range(0, len(payload), 4 * MiB):        # "watch" the film start to end
             end = min(len(payload), position + 4 * MiB) - 1
             assert b''.join(engine.read(torrent, 0, position, end, 'viewer')) == payload[position:end + 1]
             engine.hint(torrent, 'viewer', 0, end)
             peak = max(peak, allocated(path))
             time.sleep(0.4)
-        time.sleep(6)
+        assert torrent.handle == original_handle and not torrent.trim
+        engine.forget(torrent, 'viewer')
+        deadline = time.monotonic() + 30
+        while (allocated(path) >= 48 * MiB or torrent.trim) and time.monotonic() < deadline:
+            time.sleep(0.25)
         print(f'window: peak on disk {peak / MiB:.0f} MiB, after the film {allocated(path) / MiB:.0f} MiB of 96 MiB')
         assert allocated(path) < 48 * MiB, 'watched part was not released'
-        again = b''.join(engine.read(torrent, 0, 10 * MiB, 12 * MiB, 'viewer'))
-        assert again == payload[10 * MiB:12 * MiB + 1], 'released part downloaded again differs'
+        old = (21 * MiB) // torrent.piece_length
+        assert not torrent.have[old]
+        again = b''.join(engine.read(torrent, 0, 20 * MiB, 22 * MiB, 'viewer'))
+        assert again == payload[20 * MiB:22 * MiB + 1], 'released part downloaded again differs'
         print('window: rewind into a released part downloads it again: OK')
-        engine.hint(torrent, 'viewer', 0, 12 * MiB)
+        engine.hint(torrent, 'viewer', 0, 22 * MiB)
         time.sleep(2)
-        old = (11 * MiB) // torrent.piece_length
         jump = b''.join(engine.read(torrent, 0, 70 * MiB, 72 * MiB, 'viewer'))  # seek far ahead
         assert jump == payload[70 * MiB:72 * MiB + 1]
+        assert torrent.have[old]
+        engine.forget(torrent, 'viewer')
+        engine.config.trim_step = MiB
         started = time.time()
         while torrent.have[old] and time.time() - started < 30:
-            engine.hint(torrent, 'viewer', 0, 72 * MiB)
             time.sleep(0.5)
         assert not torrent.have[old], 'the place left by a seek stays on disk'
         print(f'window: place left by a seek released after {time.time() - started:.0f} s '
